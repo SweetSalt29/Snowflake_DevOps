@@ -1,0 +1,36 @@
+definition_version: 2
+
+entities:
+  run_stage_transform:
+    type: procedure
+    identifier:
+      name: RUN_STAGE_TRANSFORM
+      database: TELEMETRY_DB
+      schema: STAGE
+    handler: stage_transform.run
+    signature: []
+    returns: string
+    stage: TELEMETRY_DB.RAW.TELEMETRY_STAGE
+    artifacts:
+      - src/
+    meta:
+      packages:
+        - snowflake-snowpark-python
+
+  run_anomaly_detection:
+    type: procedure
+    identifier:
+      name: RUN_ANOMALY_DETECTION
+      database: TELEMETRY_DB
+      schema: MART
+    handler: anomaly_model.train_and_score
+    signature: []
+    returns: string
+    stage: TELEMETRY_DB.RAW.TELEMETRY_STAGE
+    execute_as_caller: true
+    artifacts:
+      - src/
+    meta:
+      packages:
+        - snowflake-snowpark-python
+        - snowflake-ml-python

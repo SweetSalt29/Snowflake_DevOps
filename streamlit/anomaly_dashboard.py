@@ -2,8 +2,7 @@
 import streamlit as st
 from snowflake.snowpark.context import get_active_session
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
+import altair as alt
 
 st.set_page_config(page_title='Machine Telemetry Anomaly Dashboard', layout='wide')
 session = get_active_session()
@@ -17,9 +16,18 @@ with st.sidebar:
     machines = session.sql(
         'SELECT DISTINCT MACHINE_ID FROM TELEMETRY_DB.MART.ANOMALY_SCORES ORDER BY 1'
     ).to_pandas()['MACHINE_ID'].tolist()
+
     selected_machines = st.multiselect('Machine IDs', machines, default=machines[:5])
     severity_filter   = st.multiselect('Severity', ['CRITICAL','HIGH','MEDIUM','LOW'],
                                         default=['CRITICAL','HIGH'])
+
+# Guard: do not run queries if filters are empty
+if not selected_machines or not severity_filter:
+    st.warning('Select at least one Machine ID and one Severity level from the sidebar.')
+    st.stop()
+
+machine_filter_sql  = ', '.join([f"'{m}'" for m in selected_machines])
+severity_filter_sql = ', '.join([f"'{s}'" for s in severity_filter])
 
 # ── KPI Cards
 col1, col2, col3, col4 = st.columns(4)
@@ -44,9 +52,6 @@ col4.metric('Model Version', 'v1.0-isoforest')
 st.divider()
 
 # ── Anomaly timeline chart
-machine_filter_sql = ', '.join([f"'{m}'" for m in selected_machines])
-severity_filter_sql = ', '.join([f"'{s}'" for s in severity_filter])
-
 timeline_df = session.sql(f'''
     SELECT
         DATE_TRUNC('hour', EVENT_TIMESTAMP) AS HOUR,
@@ -60,11 +65,19 @@ timeline_df = session.sql(f'''
 ''').to_pandas()
 
 if not timeline_df.empty:
-    fig = px.bar(timeline_df, x='HOUR', y='ANOMALY_COUNT', color='ANOMALY_SEVERITY',
-                 color_discrete_map={'CRITICAL':'#FF0000','HIGH':'#FF8C00',
-                                     'MEDIUM':'#FFD700','LOW':'#90EE90'},
-                 title='Anomalies Over Time by Severity')
-    st.plotly_chart(fig, use_container_width=True)
+    color_scale = alt.Scale(
+        domain=['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'],
+        range=['#FF0000', '#FF8C00', '#FFD700', '#90EE90']
+    )
+    timeline_chart = alt.Chart(timeline_df).mark_bar().encode(
+        x=alt.X('HOUR:T', title='Time'),
+        y=alt.Y('ANOMALY_COUNT:Q', title='Anomaly Count'),
+        color=alt.Color('ANOMALY_SEVERITY:N', scale=color_scale, title='Severity'),
+        tooltip=['HOUR:T', 'ANOMALY_SEVERITY:N', 'ANOMALY_COUNT:Q']
+    ).properties(title='Anomalies Over Time by Severity', height=350)
+    st.altair_chart(timeline_chart, use_container_width=True)
+else:
+    st.info('No anomalies found for the selected filters.')
 
 # ── Machine-level risk table
 st.subheader('Machine Risk Summary')
@@ -78,12 +91,13 @@ risk_df = session.sql(f'''
         ANY_VALUE(SERVICE_RECOMMENDATION) AS RECOMMENDATION
     FROM TELEMETRY_DB.MART.ANOMALY_SCORES
     WHERE MACHINE_ID IN ({machine_filter_sql})
-    GROUP BY 1 ORDER BY CRITICAL DESC, TOTAL_ANOMALIES DESC
+    GROUP BY 1
+    ORDER BY CRITICAL DESC, TOTAL_ANOMALIES DESC
 ''').to_pandas()
 
 st.dataframe(risk_df, use_container_width=True)
 
-# ── Per-machine detail drill-down
+# ── Anomaly score distribution box plot
 st.subheader('Anomaly Score Distribution by Machine')
 score_df = session.sql(f'''
     SELECT MACHINE_ID, ANOMALY_SCORE
@@ -92,7 +106,9 @@ score_df = session.sql(f'''
 ''').to_pandas()
 
 if not score_df.empty:
-    fig2 = px.box(score_df, x='MACHINE_ID', y='ANOMALY_SCORE',
-                  title='Anomaly Score Distribution (lower = more anomalous)',
-                  color='MACHINE_ID')
-    st.plotly_chart(fig2, use_container_width=True)
+    box_chart = alt.Chart(score_df).mark_boxplot(extent='min-max').encode(
+        x=alt.X('MACHINE_ID:N', title='Machine ID'),
+        y=alt.Y('ANOMALY_SCORE:Q', title='Anomaly Score (lower = more anomalous)'),
+        color=alt.Color('MACHINE_ID:N', legend=None)
+    ).properties(title='Anomaly Score Distribution by Machine', height=350)
+    st.altair_chart(box_chart, use_container_width=True)
